@@ -24,9 +24,16 @@ jobs:
           java-version: '17'
       - name: Verificar Android SDK pré-instalado
         run: |
-          test -d "$ANDROID_HOME"
-          sdkmanager --version
-          sdkmanager --list_installed
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk"
+          manager=$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n1)
+          test -n "$manager" && test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          dirname "$manager" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          "$manager" --version
+          "$manager" --list_installed
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ steps.sdk.outputs.version }}
