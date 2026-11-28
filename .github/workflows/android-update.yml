@@ -79,7 +79,7 @@ jobs:
           name: EditorTemasMobile-Android-ARM64
           path: dist/EditorTemasMobile-android-arm64.apk
           if-no-files-found: error
-      - name: Validar assinatura e publicar Release privada
+      - name: Validar assinatura e publicar Release
         if: steps.signing.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
