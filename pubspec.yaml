@@ -1,0 +1,23 @@
+name: editor_temas_mobile
+description: Editor local de esquemas end4-pC.
+publish_to: none
+version: 0.5.0+5
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  file_picker: ^10.3.3
+  path_provider: ^2.1.5
+  timezone: ^0.10.1
+  unorm_dart: ^0.3.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/schemes/
+    - assets/ColorWheelSpectrum.png
+    - assets/desktop_seed.json
+    - assets/previews/

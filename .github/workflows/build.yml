@@ -1,0 +1,45 @@
+name: Compilar Windows x64
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        shell: bash
+        run: echo "version=$(cat .flutter-version)" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.sdk.outputs.version }}
+          channel: stable
+          cache: true
+      - name: Gerar runner Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = Join-Path $env:RUNNER_TEMP 'editor_temas_mobile'
+          flutter create --no-pub --platforms=windows --org com.end4local --project-name editor_temas_mobile $project
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Recurse (Join-Path $project 'windows') .
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Localizar pacote completo
+        id: bundle
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem build/windows -Recurse -File -Filter editor_temas_mobile.exe | Where-Object { $_.Directory.Name -eq 'Release' })
+          if ($exe.Count -ne 1) { throw 'Executavel Release nao encontrado ou ambiguo' }
+          "dir=$($exe[0].Directory.FullName)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EditorTemasMobile-Windows-x64
+          path: ${{ steps.bundle.outputs.dir }}
+          if-no-files-found: error
+          retention-days: 30
