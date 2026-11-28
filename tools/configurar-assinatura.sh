@@ -13,7 +13,7 @@ actual=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificat
 [[ -n "$actual" && "$actual" == "$expected" ]] || { echo "Assinatura diferente. Não desinstale o aplicativo; a chave atual não permite atualizar o APK informado."; exit 1; }
 gh auth status >/dev/null
 echo "O APK informado corresponde à chave local."
-echo "A chave será armazenada como secret no repositório privado $repo."
+echo "A chave será armazenada como secret no repositório $repo."
 echo "Se esta chave debug assina outros apps, eles compartilham esta identidade. Use apenas se aceitar esse risco."
 read -r -p "Digite SIM para autorizar o envio da chave ao GitHub Actions: " answer
 [[ "$answer" == SIM ]] || { echo "Operação cancelada."; exit 1; }
