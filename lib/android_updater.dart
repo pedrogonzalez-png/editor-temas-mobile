@@ -19,41 +19,31 @@ class AndroidRelease {
   const AndroidRelease(this.build,this.assetId,this.size,this.digest,this.name);
 }
 class AndroidUpdater {
-  Future<String?> token()=>_bridge.invokeMethod<String>('readToken');
   Future<int> installedBuild()async=>(await _bridge.invokeMethod<int>('installedBuild'))??0;
-  Future<void> disconnect()=>_bridge.invokeMethod<void>('deleteToken');
-  Future<HttpClientRequest> _request(HttpClient client,Uri uri,String token,String accept)async {
+  Future<HttpClientRequest> _request(HttpClient client,Uri uri,String accept)async {
     if(uri.scheme!='https')throw const UpdateFailure('Conexão de atualização inválida.');
     final req=await client.getUrl(uri).timeout(const Duration(seconds:20));
     req.followRedirects=false;
     req.headers.set('Accept',accept);
     req.headers.set('User-Agent','EditorTemasMobile');
     if(uri.host=='api.github.com'){
-      req.headers.set('Authorization','Bearer $token');
       req.headers.set('X-GitHub-Api-Version','2022-11-28');
     }
     return req;
   }
-  Future<Map<String,dynamic>?> _json(String path,String token,{bool allowMissing=false})async {
+  Future<Map<String,dynamic>?> _json(String path,{bool allowMissing=false})async {
     final client=HttpClient()..connectionTimeout=const Duration(seconds:15);
     try{
-      final req=await _request(client,Uri.https('api.github.com',path),token,'application/vnd.github+json');
+      final req=await _request(client,Uri.https('api.github.com',path),'application/vnd.github+json');
       final res=await req.close().timeout(const Duration(seconds:25));
       if(res.statusCode==404&&allowMissing)return null;
-      if(res.statusCode==401||res.statusCode==403||res.statusCode==404)throw const UpdateFailure('Sem acesso ao repositório. Confira as permissões do token.');
+      if(res.statusCode==403||res.statusCode==429)throw const UpdateFailure('Limite de consultas do GitHub. Tente novamente mais tarde.');
       if(res.statusCode!=200)throw UpdateFailure('GitHub indisponível (HTTP ${res.statusCode}).');
       return jsonDecode(await utf8.decoder.bind(res).join().timeout(const Duration(seconds:25))) as Map<String,dynamic>;
     }finally{client.close(force:true);}
   }
-  Future<void> connect(String value)async{
-    final t=value.trim();
-    if(t.isEmpty)throw const UpdateFailure('Informe o token de leitura.');
-    await _json('/repos/$_repo',t);
-    await _bridge.invokeMethod<void>('saveToken',t);
-  }
   Future<AndroidRelease?> check()async {
-    final t=await token();if(t==null||t.isEmpty)return null;
-    final release=await _json('/repos/$_repo/releases/latest',t,allowMissing:true);
+    final release=await _json('/repos/$_repo/releases/latest',allowMissing:true);
     if(release==null)return null;
     final match=RegExp(r'^android-(\d+)$').firstMatch('${release['tag_name']}');
     if(match==null)return null;
@@ -74,7 +64,6 @@ class AndroidUpdater {
     return (await sha256.bind(file.openRead()).first).toString()==release.digest;
   }
   Future<File> download(AndroidRelease release,ValueChanged<double> progress)async{
-    final t=await token();if(t==null)throw const UpdateFailure('Conecte o GitHub primeiro.');
     final root=await getTemporaryDirectory();
     final dir=await Directory('${root.path}/updates').create(recursive:true);
     final file=File('${dir.path}/update-${release.build}.apk');
@@ -83,10 +72,10 @@ class AndroidUpdater {
     final client=HttpClient()..connectionTimeout=const Duration(seconds:20);
     IOSink? sink;
     try{
-      var uri=Uri.https('api.github.com','/repos/$_repo/releases/assets/${release.assetId}');
+      var uri=Uri.https('github.com','/$_repo/releases/download/android-${release.build}/$_assetName');
       HttpClientResponse? res;
       for(var i=0;i<6;i++){
-        final req=await _request(client,uri,t,'application/octet-stream');
+        final req=await _request(client,uri,'application/octet-stream');
         final response=await req.close().timeout(const Duration(seconds:40));
         if([301,302,303,307,308].contains(response.statusCode)){
           final location=response.headers.value('location');
@@ -166,13 +155,11 @@ class _UpdatePanel extends StatefulWidget{
 }
 class _UpdatePanelState extends State<_UpdatePanel>{
   AndroidUpdater get u=>widget.updater;
-  final input=TextEditingController();
   AndroidRelease? release;
-  bool busy=true,connected=false;double? progress;String info='';
+  bool busy=true;double? progress;String info='';
   @override void initState(){super.initState();release=widget.initial;initialize();}
-  @override void dispose(){input.dispose();super.dispose();}
   Future<void> initialize()async{
-    try{connected=(await u.token())?.isNotEmpty==true;if(connected)release=await u.check();}
+    try{release=await u.check();if(release==null)info='Nenhuma atualização Android disponível.';}
     catch(e){info=e is UpdateFailure?e.message:'Não foi possível consultar o GitHub.';}
     if(mounted)setState(()=>busy=false);
   }
@@ -185,14 +172,7 @@ class _UpdatePanelState extends State<_UpdatePanel>{
   @override Widget build(BuildContext context)=>PopScope(canPop:!busy,child:AlertDialog(
     title:const Text('Atualizações'),
     content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      if(!connected)...[
-        const Text('Conecte uma vez o GitHub com um token fine-grained, somente deste repositório, permissão Contents: Read-only. O token fica protegido no Android, não no APK.'),
-        const SizedBox(height:12),
-        TextField(controller:input,obscureText:true,autocorrect:false,enableSuggestions:false,decoration:const InputDecoration(labelText:'Token de leitura')),
-        const SizedBox(height:8),
-        FilledButton(onPressed:busy?null:()=>task(()async{await u.connect(input.text);input.clear();connected=true;await check();}),child:const Text('Conectar')),
-      ]else...[
-        const Text('Consulta automática ao abrir e enquanto o app estiver em uso.'),
+        const Text('Atualizações pelo GitHub público, sem conta ou token. Consulta automática ao abrir e enquanto o app estiver em uso.'),
         const SizedBox(height:8),
         if(release!=null)...[
           Text(release!.name,style:Theme.of(context).textTheme.titleMedium),
@@ -204,8 +184,6 @@ class _UpdatePanelState extends State<_UpdatePanel>{
           }),icon:const Icon(Icons.download),label:const Text('Baixar e instalar')),
         ],
         OutlinedButton(onPressed:busy?null:()=>task(check),child:const Text('Verificar agora')),
-        TextButton(onPressed:busy?null:()=>task(()async{await u.disconnect();connected=false;release=null;input.clear();}),child:const Text('Desconectar GitHub')),
-      ],
       if(busy)LinearProgressIndicator(value:progress),
       if(progress!=null)Text('${(progress!*100).round()}%'),
       if(info.isNotEmpty)Padding(padding:const EdgeInsets.only(top:8),child:Text(info)),
