@@ -86,13 +86,40 @@ jobs:
           key="$RUNNER_TEMP/editor-update.keystore"
           apk=dist/EditorTemasMobile-android-arm64.apk
           "$signer" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$RUNNER_TEMP/editor-signed.apk" "$apk"
-          expected=$(keytool -exportcert -keystore "$key" -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
-          verification=$("$signer" verify --print-certs "$RUNNER_TEMP/editor-signed.apk") || { echo "::error::APK não passou na verificação do apksigner"; exit 1; }
-          actual=$(printf '%s\n' "$verification" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d '\r' | tr '[:upper:]' '[:lower:]')
-          if [[ -z "$actual" || "$expected" != "$actual" ]]; then
-            echo "::error::Certificado do APK diferente da chave original"
-            exit 1
-          fi
+          jar="$(dirname "$signer")/lib/apksigner.jar"
+          test -f "$jar" || { echo "::error::Biblioteca apksig não encontrada"; exit 1; }
+          cat > "$RUNNER_TEMP/VerifyApk.java" <<'JAVA'
+          import com.android.apksig.ApkVerifier;
+          import java.io.File;
+          import java.security.KeyStore;
+          import java.security.MessageDigest;
+          import java.util.HexFormat;
+          public class VerifyApk {
+              public static void main(String[] args) throws Exception {
+                  var key = KeyStore.getInstance(new File(args[1]), "android".toCharArray());
+                  var expected = key.getCertificate("androiddebugkey");
+                  var result = new ApkVerifier.Builder(new File(args[0])).build().verify();
+                  if (!result.isVerified()) {
+                      System.err.println("APK inválido: " + result.getErrors());
+                      System.exit(1);
+                  }
+                  var certificates = result.getSignerCertificates();
+                  if (expected == null || certificates.size() != 1) {
+                      System.err.println("Certificado esperado ausente ou número inesperado de signatários: " + certificates.size());
+                      System.exit(1);
+                  }
+                  var actual = certificates.get(0);
+                  var sha = MessageDigest.getInstance("SHA-256");
+                  System.out.println("SHA-256 esperado: " + HexFormat.of().formatHex(sha.digest(expected.getEncoded())));
+                  System.out.println("SHA-256 do APK:   " + HexFormat.of().formatHex(sha.digest(actual.getEncoded())));
+                  if (!MessageDigest.isEqual(expected.getEncoded(), actual.getEncoded())) {
+                      System.err.println("Certificado do APK diferente da chave original.");
+                      System.exit(1);
+                  }
+              }
+          }
+          JAVA
+          java --class-path "$jar" "$RUNNER_TEMP/VerifyApk.java" "$RUNNER_TEMP/editor-signed.apk" "$key"
           mv "$RUNNER_TEMP/editor-signed.apk" "$apk"
           echo "APK assinado e certificado original verificado."
       - uses: actions/upload-artifact@v4
