@@ -1,0 +1,87 @@
+name: Android - compilar e publicar atualização
+on:
+  push:
+    branches: [main, v0.6-gestos-atualizador]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-update-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: sdk
+        run: echo "version=$(cat .flutter-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.sdk.outputs.version }}
+          channel: stable
+          cache: true
+      - name: Preparar runner Android
+        run: |
+          flutter create --no-pub --platforms=android --org com.end4local --project-name editor_temas_mobile "$RUNNER_TEMP/editor_temas_mobile"
+          cp -a "$RUNNER_TEMP/editor_temas_mobile/android" ./android
+          python3 tools/prepare_android.py
+      - name: Configurar assinatura de atualização
+        id: signing
+        env:
+          UPDATE_KEY: ${{ secrets.ANDROID_UPDATE_KEYSTORE_B64 }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || -z "$UPDATE_KEY" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Build de validação. Publicação exige chave configurada e branch main."
+            exit 0
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$UPDATE_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Validar código
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+      - name: Compilar APK ARM64
+        id: apk
+        run: |
+          build=$((1000 + GITHUB_RUN_NUMBER))
+          version=$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)
+          flutter build apk --release --target-platform android-arm64 --build-number "$build"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/EditorTemasMobile-android-arm64.apk
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Validar assinatura e publicar Release privada
+        if: steps.signing.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ steps.apk.outputs.build }}
+          VERSION: ${{ steps.apk.outputs.version }}
+        run: |
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
+          test -n "$signer"
+          expected=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
+          actual=$("$signer" verify --print-certs dist/EditorTemasMobile-android-arm64.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$expected" = "$actual"
+          tag="android-$BUILD"
+          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [[ "$latest" =~ ^android-([0-9]+)$ ]] && (( BASH_REMATCH[1] >= BUILD )); then
+            echo "Uma versão igual ou mais recente já foi publicada."
+            exit 0
+          fi
+          gh release create "$tag" dist/EditorTemasMobile-android-arm64.apk --target "$GITHUB_SHA" --title "EditorTemasMobile v$VERSION (build $BUILD)" --generate-notes --latest
+      - name: Remover chave do runner
+        if: always() && steps.signing.outputs.publish == 'true'
+        run: rm -f "$HOME/.android/debug.keystore"
