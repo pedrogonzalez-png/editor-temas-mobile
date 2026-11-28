@@ -22,7 +22,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Verificar Android SDK pré-instalado
+        run: |
+          test -d "$ANDROID_HOME"
+          sdkmanager --version
+          sdkmanager --list_installed
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ steps.sdk.outputs.version }}
@@ -63,6 +67,11 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/EditorTemasMobile-android-arm64.apk
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EditorTemasMobile-Android-ARM64
+          path: dist/EditorTemasMobile-android-arm64.apk
+          if-no-files-found: error
       - name: Validar assinatura e publicar Release privada
         if: steps.signing.outputs.publish == 'true'
         env:
