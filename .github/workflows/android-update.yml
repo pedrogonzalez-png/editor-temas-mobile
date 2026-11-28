@@ -55,9 +55,8 @@ jobs:
             exit 0
           fi
           umask 077
-          mkdir -p "$HOME/.android"
-          printf '%s' "$UPDATE_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          printf '%s' "$UPDATE_KEY" | base64 --decode > "$RUNNER_TEMP/editor-update.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/editor-update.keystore" -storepass android -alias androiddebugkey >/dev/null
           echo "publish=true" >> "$GITHUB_OUTPUT"
       - name: Validar código
         run: |
@@ -74,23 +73,40 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/EditorTemasMobile-android-arm64.apk
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Assinar APK com a chave original e verificar
+        if: steps.signing.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          if [[ -z "$signer" || ! -x "$signer" ]]; then
+            echo "::error::apksigner não encontrado no Android SDK"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/editor-update.keystore"
+          apk=dist/EditorTemasMobile-android-arm64.apk
+          "$signer" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$RUNNER_TEMP/editor-signed.apk" "$apk"
+          expected=$(keytool -exportcert -keystore "$key" -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
+          verification=$("$signer" verify --print-certs "$RUNNER_TEMP/editor-signed.apk") || { echo "::error::APK não passou na verificação do apksigner"; exit 1; }
+          actual=$(printf '%s\n' "$verification" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d '\r' | tr '[:upper:]' '[:lower:]')
+          if [[ -z "$actual" || "$expected" != "$actual" ]]; then
+            echo "::error::Certificado do APK diferente da chave original"
+            exit 1
+          fi
+          mv "$RUNNER_TEMP/editor-signed.apk" "$apk"
+          echo "APK assinado e certificado original verificado."
       - uses: actions/upload-artifact@v4
         with:
           name: EditorTemasMobile-Android-ARM64
           path: dist/EditorTemasMobile-android-arm64.apk
           if-no-files-found: error
-      - name: Validar assinatura e publicar Release
+      - name: Publicar Release
         if: steps.signing.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ steps.apk.outputs.build }}
           VERSION: ${{ steps.apk.outputs.version }}
         run: |
-          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)
-          test -n "$signer"
-          expected=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
-          actual=$("$signer" verify --print-certs dist/EditorTemasMobile-android-arm64.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          test "$expected" = "$actual"
           tag="android-$BUILD"
           latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
           if [[ "$latest" =~ ^android-([0-9]+)$ ]] && (( BASH_REMATCH[1] >= BUILD )); then
@@ -99,5 +115,5 @@ jobs:
           fi
           gh release create "$tag" dist/EditorTemasMobile-android-arm64.apk --target "$GITHUB_SHA" --title "EditorTemasMobile v$VERSION (build $BUILD)" --generate-notes --latest
       - name: Remover chave do runner
-        if: always() && steps.signing.outputs.publish == 'true'
-        run: rm -f "$HOME/.android/debug.keystore"
+        if: always()
+        run: rm -f "$RUNNER_TEMP/editor-update.keystore" "$RUNNER_TEMP/editor-signed.apk" "$RUNNER_TEMP/editor-signed.apk.idsig"
