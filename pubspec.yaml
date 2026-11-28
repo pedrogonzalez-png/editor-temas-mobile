@@ -1,7 +1,7 @@
 name: editor_temas_mobile
 description: Editor local de esquemas end4-pC.
 publish_to: none
-version: 0.6.0+6
+version: 0.6.1+7
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
