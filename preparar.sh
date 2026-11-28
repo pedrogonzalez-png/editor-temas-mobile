@@ -8,6 +8,7 @@ if [[ ! -d android ]]; then
   flutter create --platforms=android --org com.end4local --project-name editor_temas_mobile "$tmp/editor_temas_mobile"
   cp -a "$tmp/editor_temas_mobile/android" ./android
 fi
+python3 tools/prepare_android.py
 flutter pub get
 flutter test
 flutter analyze --no-fatal-infos --no-fatal-warnings

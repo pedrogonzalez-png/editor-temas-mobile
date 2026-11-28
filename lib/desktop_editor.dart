@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart';
 import 'kitty_palette.dart';
 import 'widget_preview.dart';
 import 'dart:math' as math;
@@ -33,6 +34,17 @@ class _DesktopEditorState extends State<DesktopEditor> {
   final canvasKey=GlobalKey();
   final canvasTransform=TransformationController();
   Size _viewportSize=Size.zero;
+  final Map<int,Offset> _touches={};
+  bool _multiTouch=false;
+  int? _mousePan;
+  String? _editKey;
+  Json? _editBefore;
+  bool get _mobile=>Platform.isAndroid||Platform.isIOS;
+  bool get _gestureLocked=>_multiTouch||_touches.length>1;
+  void _beginWidgetEdit(String key){_editKey=key;_editBefore=Map<String,dynamic>.from(ensure(profile,key));}
+  void _endWidgetEdit(String key){if(_editKey!=key)return;_editKey=null;_editBefore=null;lastPointer=null;resizeStart=null;resizeSize=null;if(!_gestureLocked)finishMove(key);}
+  void _cancelWidgetEdit(){final key=_editKey,before=_editBefore;_editKey=null;_editBefore=null;lastPointer=null;resizeStart=null;resizeSize=null;if(key!=null&&before!=null)change((){final e=ensure(profile,key);e..clear()..addAll(before);});}
+
   Offset? lastPointer, resizeStart;
   Size? resizeSize;
   String? resizeMode;
@@ -187,9 +199,9 @@ class _DesktopEditorState extends State<DesktopEditor> {
         final x=number(e['x'],24).clamp(0,math.max(0,mw-size.width)).toDouble(),y=number(e['y'],60).clamp(0,math.max(0,mh-size.height)).toDouble();
         final canResize=k.startsWith('imageCard')||['calendar','userCard','customImage','sticker','visualizer'].contains(k)||e.containsKey('size')||e.containsKey('sizeMode')||e.containsKey('height');
         return Positioned(left:x*scale,top:y*scale,width:math.min(size.width,mw)*scale,height:math.min(size.height,mh)*scale,child:Stack(fit:StackFit.expand,clipBehavior:Clip.none,children:[
-          GestureDetector(behavior:HitTestBehavior.opaque,onTap:cleanPreview?null:()=>setState(()=>selectedWidget=k),onPanStart:panCanvas||cleanPreview?null:(event){lastPointer=desktopPoint(event.globalPosition);setState((){selectedWidget=k;final a=ensure(profile,k);a['x']=x;a['y']=y;});},onPanUpdate:panCanvas||cleanPreview?null:(event){final point=desktopPoint(event.globalPosition);final previous=lastPointer??point;lastPointer=point;moveWidget(k,point-previous);},onPanEnd:panCanvas||cleanPreview?null:(_){lastPointer=null;finishMove(k);},onPanCancel:panCanvas||cleanPreview?null:(){lastPointer=null;finishMove(k);},child:widgetGraphic(k,e)),
+          GestureDetector(behavior:HitTestBehavior.opaque,onTap:cleanPreview?null:(){if(!_gestureLocked)setState(()=>selectedWidget=k);},onPanStart:panCanvas||cleanPreview?null:(event){if(_gestureLocked)return;_beginWidgetEdit(k);lastPointer=desktopPoint(event.globalPosition);setState((){selectedWidget=k;final a=ensure(profile,k);a['x']=x;a['y']=y;});},onPanUpdate:panCanvas||cleanPreview?null:(event){if(_gestureLocked||_editKey!=k||lastPointer==null)return;final point=desktopPoint(event.globalPosition);final previous=lastPointer!;lastPointer=point;moveWidget(k,point-previous);},onPanEnd:panCanvas||cleanPreview?null:(_)=>_endWidgetEdit(k),onPanCancel:panCanvas||cleanPreview?null:()=>_endWidgetEdit(k),child:widgetGraphic(k,e)),
           if(selectedWidget==k&&!cleanPreview)IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(math.min(12.0,30*scale)),border:Border.all(color:p.primary.withAlpha(220),width:1)))),
-          if(selectedWidget==k&&canResize&&!panCanvas&&!cleanPreview)Positioned(right:0,bottom:0,child:GestureDetector(behavior:HitTestBehavior.opaque,onPanStart:(event){resizeStart=desktopPoint(event.globalPosition);resizeSize=size;resizeMode='${e['sizeMode']??'2x2'}';},onPanUpdate:(event){if(resizeStart!=null)resizeWidget(k,desktopPoint(event.globalPosition)-resizeStart!);},onPanEnd:(_){resizeStart=null;resizeSize=null;finishMove(k);},onPanCancel:(){resizeStart=null;resizeSize=null;finishMove(k);},child:Container(width:math.min(24.0,math.min(size.width,size.height)*scale*.55),height:math.min(24.0,math.min(size.width,size.height)*scale*.55),decoration:BoxDecoration(color:p.primary,shape:BoxShape.circle,border:Border.all(color:p.onPrimary)),child:FittedBox(child:Icon(Icons.open_in_full,size:13,color:p.onPrimary))))),
+          if(selectedWidget==k&&canResize&&!panCanvas&&!cleanPreview)Positioned(right:0,bottom:0,child:GestureDetector(behavior:HitTestBehavior.opaque,onPanStart:(event){if(_gestureLocked)return;_beginWidgetEdit(k);resizeStart=desktopPoint(event.globalPosition);resizeSize=size;resizeMode='${e['sizeMode']??'2x2'}';},onPanUpdate:(event){if(!_gestureLocked&&_editKey==k&&resizeStart!=null)resizeWidget(k,desktopPoint(event.globalPosition)-resizeStart!);},onPanEnd:(_)=>_endWidgetEdit(k),onPanCancel:()=>_endWidgetEdit(k),child:Container(width:math.min(24.0,math.min(size.width,size.height)*scale*.55),height:math.min(24.0,math.min(size.width,size.height)*scale*.55),decoration:BoxDecoration(color:p.primary,shape:BoxShape.circle,border:Border.all(color:p.onPrimary)),child:FittedBox(child:Icon(Icons.open_in_full,size:13,color:p.onPrimary))))),
         ]));
       }),
       if(candidates.isNotEmpty)IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(border:Border.all(color:p.primary,width:2))))
@@ -207,14 +219,36 @@ class _DesktopEditorState extends State<DesktopEditor> {
     Padding(padding:const EdgeInsets.only(right:8),child:Material(color:p.secondaryContainer,borderRadius:BorderRadius.circular(17),child:InkWell(borderRadius:BorderRadius.circular(17),onTap:()=>task(()async{await d.pickMedia(video:true);}),child:SizedBox(width:92,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(Icons.add_photo_alternate_outlined,color:p.primary,size:28),const SizedBox(height:6),Text('Importar',style:TextStyle(color:p.text,fontSize:12))]))))),
     for(final src in d.media.keys)Padding(padding:const EdgeInsets.only(right:8),child:dragTile('@media:$src',media(src),Container(width:124,padding:const EdgeInsets.all(4),decoration:BoxDecoration(color:p.role('surface_container'),borderRadius:BorderRadius.circular(17),border:Border.all(color:src==path?p.primary:p.border.withAlpha(110))),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Expanded(child:ClipRRect(borderRadius:BorderRadius.circular(12),child:Stack(fit:StackFit.expand,children:[media(src),if(isVideo(src))const Positioned(top:4,right:4,child:Icon(Icons.movie_outlined,color:Colors.white,size:17))]))),Padding(padding:const EdgeInsets.all(4),child:Text(baseName(src),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:11,color:p.text)))]))))
   ]));
-  void zoomBy(double factor){final old=canvasTransform.value.getMaxScaleOnAxis();final next=(old*factor).clamp(1,10).toDouble();final center=_viewportSize.center(Offset.zero);final scene=canvasTransform.toScene(center);final delta=center-scene*next;setState(()=>canvasTransform.value=next==1?Matrix4.identity():(Matrix4.identity()..translate(delta.dx,delta.dy)..scale(next)));}
+  void _transformViewport(Offset from,Offset to,double factor){
+    if(_viewportSize.isEmpty)return;
+    final old=canvasTransform.value.getMaxScaleOnAxis();
+    final next=(old*factor).clamp(1.0,10.0).toDouble();
+    final scene=canvasTransform.toScene(from),delta=to-scene*next;
+    final dx=delta.dx.clamp(-_viewportSize.width*(next-1),0.0).toDouble();
+    final dy=delta.dy.clamp(-_viewportSize.height*(next-1),0.0).toDouble();
+    canvasTransform.value=Matrix4.identity()..translate(dx,dy)..scale(next);
+  }
+  void zoomBy(double factor){final center=_viewportSize.center(Offset.zero);_transformViewport(center,center,factor);}
+  void _viewportDown(PointerDownEvent e){
+    if(e.kind==PointerDeviceKind.touch){_touches[e.pointer]=e.localPosition;if(_touches.length>=2){_multiTouch=true;_cancelWidgetEdit();}}
+    else if(panCanvas&&(e.buttons&kPrimaryMouseButton)!=0){_mousePan=e.pointer;}
+  }
+  void _viewportMove(PointerMoveEvent e){
+    if(_touches.containsKey(e.pointer)){
+      final old=_touches[e.pointer]!;final before=_touches.values.toList();_touches[e.pointer]=e.localPosition;final after=_touches.values.toList();
+      if(before.length==2){final a=(before[0]+before[1])/2.0,b=(after[0]+after[1])/2.0;final distance=(before[0]-before[1]).distance;if(distance>1){_transformViewport(a,b,(after[0]-after[1]).distance/distance);}}
+      else if(before.length==1&&panCanvas&&!_multiTouch){_transformViewport(old,e.localPosition,1);}
+    }else if(_mousePan==e.pointer){_transformViewport(e.localPosition-e.localDelta,e.localPosition,1);}
+  }
+  void _viewportEnd(PointerEvent e){_touches.remove(e.pointer);if(_touches.isEmpty)_multiTouch=false;if(_mousePan==e.pointer)_mousePan=null;}
+  Widget _gestureViewport(double w)=>Listener(behavior:HitTestBehavior.opaque,onPointerDown:_viewportDown,onPointerMove:_viewportMove,onPointerUp:_viewportEnd,onPointerCancel:_viewportEnd,onPointerSignal:(e){if(e is PointerScrollEvent){_transformViewport(e.localPosition,e.localPosition,math.exp(-e.scrollDelta.dy/250));}},child:ClipRect(child:ValueListenableBuilder<Matrix4>(valueListenable:canvasTransform,builder:(_,matrix,child)=>Transform(alignment:Alignment.topLeft,transform:matrix,child:child),child:Center(child:SizedBox(width:w,child:canvas())))));
   Widget expandedCanvas()=>Padding(padding:const EdgeInsets.fromLTRB(12,0,12,10),child:Column(children:[
     Container(padding:const EdgeInsets.all(8),decoration:BoxDecoration(color:p.panel,borderRadius:BorderRadius.circular(17)),child:Column(children:[
       Row(children:[Icon(Icons.monitor_outlined,color:p.foreground,size:18),const SizedBox(width:8),Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<String>(isExpanded:true,isDense:true,value:monitor,items:[for(final name in monitorSizes.keys)DropdownMenuItem(value:name,child:Text(name,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:12,color:p.text)))],onChanged:(v){if(v!=null)setState((){monitor=v;canvasTransform.value=Matrix4.identity();});}))),const SizedBox(width:8),Text('${mw.toInt()} × ${mh.toInt()}',style:TextStyle(color:p.foreground,fontSize:11)),const SizedBox(width:4),tool(Icons.settings_outlined,'Configurar monitor',changeMonitor)]),
-      const SizedBox(height:8),SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[tool(Icons.open_with,'Mover tela',()=>setState(()=>panCanvas=true),selected:panCanvas),const SizedBox(width:4),tool(Icons.ads_click,'Editar widgets',()=>setState(()=>panCanvas=false),selected:!panCanvas),const SizedBox(width:4),tool(Icons.grid_on,'Mostrar grade',()=>setState(()=>showGrid=!showGrid),selected:showGrid),const SizedBox(width:4),tool(Icons.grid_4x4,'Encaixar em 24 px',()=>setState(()=>snap=!snap),selected:snap),const SizedBox(width:4),tool(Icons.visibility_outlined,'Prévia limpa',()=>setState(()=>cleanPreview=!cleanPreview),selected:cleanPreview),const SizedBox(width:8),tool(Icons.remove,'Diminuir zoom',()=>zoomBy(1/1.5)),const SizedBox(width:4),tool(Icons.add,'Aumentar zoom',()=>zoomBy(1.5)),const SizedBox(width:4),tool(Icons.fit_screen_outlined,'Encaixar',()=>setState(()=>canvasTransform.value=Matrix4.identity()))]))
+      const SizedBox(height:8),SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[tool(Icons.open_with,'Mover tela',()=>setState(()=>panCanvas=true),selected:panCanvas),const SizedBox(width:4),tool(Icons.ads_click,'Editar widgets',()=>setState(()=>panCanvas=false),selected:!panCanvas),const SizedBox(width:4),tool(Icons.grid_on,'Mostrar grade',()=>setState(()=>showGrid=!showGrid),selected:showGrid),const SizedBox(width:4),tool(Icons.grid_4x4,'Encaixar em 24 px',()=>setState(()=>snap=!snap),selected:snap),const SizedBox(width:4),tool(Icons.visibility_outlined,'Prévia limpa',()=>setState(()=>cleanPreview=!cleanPreview),selected:cleanPreview),const SizedBox(width:8),if(!_mobile)...[tool(Icons.remove,'Diminuir zoom',()=>zoomBy(1/1.5)),const SizedBox(width:4),tool(Icons.add,'Aumentar zoom',()=>zoomBy(1.5)),const SizedBox(width:4)],tool(Icons.fit_screen_outlined,'Encaixar',()=>setState(()=>canvasTransform.value=Matrix4.identity()))]))
     ])),
     const SizedBox(height:8),
-    Expanded(child:Container(clipBehavior:Clip.antiAlias,decoration:BoxDecoration(color:p.role('surface_container_lowest'),borderRadius:BorderRadius.circular(17),border:Border.all(color:p.border.withAlpha(130))),child:LayoutBuilder(builder:(_,box){_viewportSize=Size(box.maxWidth,box.maxHeight);final w=math.min(box.maxWidth,box.maxHeight*mw/mh);return InteractiveViewer(transformationController:canvasTransform,panEnabled:panCanvas,scaleEnabled:panCanvas,minScale:1,maxScale:10,child:Center(child:SizedBox(width:w,child:canvas())));}))),
+    Expanded(child:Container(clipBehavior:Clip.antiAlias,decoration:BoxDecoration(color:p.role('surface_container_lowest'),borderRadius:BorderRadius.circular(17),border:Border.all(color:p.border.withAlpha(130))),child:LayoutBuilder(builder:(_,box){_viewportSize=Size(box.maxWidth,box.maxHeight);final w=math.min(box.maxWidth,box.maxHeight*mw/mh);return _gestureViewport(w);}))),
     const SizedBox(height:8),
     Container(padding:const EdgeInsets.fromLTRB(10,6,6,8),decoration:BoxDecoration(color:p.panel,borderRadius:BorderRadius.circular(17)),child:Column(children:[
       Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(labels[selectedWidget]!,style:TextStyle(fontSize:14,fontWeight:FontWeight.w600,color:p.text),maxLines:1,overflow:TextOverflow.ellipsis),Text(map(profile[selectedWidget])['enable']==true?'Selecionado no desktop':'Escolha um widget',style:TextStyle(fontSize:11,color:p.foreground))])),tool(Icons.tune,'Configurar widget',()=>setState(()=>canvasOnly=false)),const SizedBox(width:4),tool(Icons.delete_outline,'Remover do canvas',()=>change(()=>ensure(profile,selectedWidget)['enable']=false))]),
