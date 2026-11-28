@@ -20,6 +20,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+class UpdateFileProvider : FileProvider()
+
 class MainActivity : FlutterActivity() {
     private val alias = "editor-temas-github-token-v1"
     private val tokenFile get() = AtomicFile(File(noBackupFilesDir, "github-token.enc"))
