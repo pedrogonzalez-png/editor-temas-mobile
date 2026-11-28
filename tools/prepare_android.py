@@ -30,7 +30,7 @@ if application is None:
     raise SystemExit('Manifest sem application.')
 authority = '${applicationId}.updates'
 if not any(x.get(a+'authorities') == authority for x in application.findall('provider')):
-    p = ET.SubElement(application,'provider',{a+'name':'androidx.core.content.FileProvider',a+'authorities':authority,a+'exported':'false',a+'grantUriPermissions':'true'})
+    p = ET.SubElement(application,'provider',{a+'name':'com.end4local.editor_temas_mobile.UpdateFileProvider',a+'authorities':authority,a+'exported':'false',a+'grantUriPermissions':'true'})
     ET.SubElement(p,'meta-data',{a+'name':'android.support.FILE_PROVIDER_PATHS',a+'resource':'@xml/update_paths'})
 paths = app / 'src/main/res/xml/update_paths.xml'
 paths.parent.mkdir(parents=True,exist_ok=True)
